@@ -15,6 +15,7 @@ import android.provider.MediaStore
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -37,7 +38,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.InputStream
 import java.io.OutputStream
 import kotlin.math.abs
 
@@ -57,17 +57,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gridLayout: GridLayout
     private lateinit var tabImages: TextView
     private lateinit var tabVideos: TextView
+    private lateinit var tabGallery: TextView
     private lateinit var tabSaved: TextView
     private lateinit var tabLinkDownloader: TextView
     private lateinit var btnTimeFilter: Button
     private lateinit var btnGrant: Button
     private lateinit var swipeRefreshLayout: SwipeRefreshLayout
-    
+
     private var allFiles: List<StatusFile> = listOf()
+    private var galleryVideos: List<StatusFile> = listOf()
     private var downloadTasks: MutableList<DownloadTask> = mutableListOf()
     private var currentTab = "images"
     private var sortCriteria = "time_desc"
-    private var selectedHourFilter = 0 
+    private var selectedHourFilter = 0
     private var savedUri: Uri? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -120,24 +122,26 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { showSettingsDialog() }
         }
 
-        toolbar.addView(btnGrant, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(2,0,2,0) })
-        toolbar.addView(btnSort, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(2,0,2,0) })
-        toolbar.addView(btnTimeFilter, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(2,0,2,0) })
-        toolbar.addView(btnSettingsIcon, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(2,0,2,0) })
+        toolbar.addView(btnGrant, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(2, 0, 2, 0) })
+        toolbar.addView(btnSort, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(2, 0, 2, 0) })
+        toolbar.addView(btnTimeFilter, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(2, 0, 2, 0) })
+        toolbar.addView(btnSettingsIcon, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(2, 0, 2, 0) })
         rootLayout.addView(toolbar)
 
         val tabsLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(0xFF128C7E.toInt())
         }
-        
+
         tabImages = createTab("IMAGES", "images")
         tabVideos = createTab("VIDEOS", "videos")
+        tabGallery = createTab("GALLERY", "gallery")
         tabSaved = createTab("SAVED", "saved")
         tabLinkDownloader = createTab("DOWNLOADER", "downloader")
 
         tabsLayout.addView(tabImages)
         tabsLayout.addView(tabVideos)
+        tabsLayout.addView(tabGallery)
         tabsLayout.addView(tabSaved)
         tabsLayout.addView(tabLinkDownloader)
         rootLayout.addView(tabsLayout)
@@ -149,7 +153,7 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT)
         }
-        
+
         gridLayout = GridLayout(this).apply {
             columnCount = 1
             setPadding(16, 16, 16, 16)
@@ -159,13 +163,14 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(swipeRefreshLayout, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT))
 
         setContentView(rootLayout)
+        loadGalleryVideos()
         checkPersistedPermission()
     }
 
     private fun createTab(title: String, tabKey: String): TextView {
         return TextView(this).apply {
             text = title
-            textSize = 11f
+            textSize = 9.5f
             gravity = Gravity.CENTER
             setTextColor(if (tabKey == "images") 0xFFFFFFFF.toInt() else 0xAAFFFFFF.toInt())
             setPadding(0, 24, 0, 24)
@@ -227,8 +232,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun loadGalleryVideos() {
+        CoroutineScope(Dispatchers.IO).launch {
+            val videos = mutableListOf<StatusFile>()
+            val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.DATE_ADDED
+            )
+            val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+
+            contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val name = cursor.getString(nameCol) ?: "video.mp4"
+                    val dateAddedSec = cursor.getLong(dateCol)
+                    val contentUri = Uri.withAppendedPath(collection, id.toString())
+                    videos.add(StatusFile(contentUri, name, dateAddedSec * 1000L))
+                }
+            }
+
+            galleryVideos = videos
+            withContext(Dispatchers.Main) {
+                if (currentTab == "gallery") {
+                    renderGrid()
+                }
+            }
+        }
+    }
+
     private fun refreshStatuses() {
-        if (currentTab == "saved" || currentTab == "downloader") {
+        loadGalleryVideos()
+        if (currentTab == "saved" || currentTab == "downloader" || currentTab == "gallery") {
             renderGrid()
             swipeRefreshLayout.isRefreshing = false
             Toast.makeText(this, "Refreshed!", Toast.LENGTH_SHORT).show()
@@ -244,7 +283,7 @@ class MainActivity : AppCompatActivity() {
         CoroutineScope(Dispatchers.IO).launch {
             val docFile = DocumentFile.fromTreeUri(this@MainActivity, uri)
             val cachedList = mutableListOf<StatusFile>()
-            
+
             if (docFile != null && docFile.exists()) {
                 for (file in docFile.listFiles()) {
                     val name = file.name ?: ""
@@ -290,7 +329,8 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 inputStream.close()
-            } catch (e: Exception) {}
+            } catch (e: Exception) {
+            }
         }
     }
 
@@ -298,8 +338,12 @@ class MainActivity : AppCompatActivity() {
         currentTab = tab
         tabImages.setTextColor(if (tab == "images") 0xFFFFFFFF.toInt() else 0xAAFFFFFF.toInt())
         tabVideos.setTextColor(if (tab == "videos") 0xFFFFFFFF.toInt() else 0xAAFFFFFF.toInt())
+        tabGallery.setTextColor(if (tab == "gallery") 0xFFFFFFFF.toInt() else 0xAAFFFFFF.toInt())
         tabSaved.setTextColor(if (tab == "saved") 0xFFFFFFFF.toInt() else 0xAAFFFFFF.toInt())
         tabLinkDownloader.setTextColor(if (tab == "downloader") 0xFFFFFFFF.toInt() else 0xAAFFFFFF.toInt())
+        if (tab == "gallery") {
+            loadGalleryVideos()
+        }
         renderGrid()
     }
 
@@ -324,8 +368,8 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Filter by Time")
             .setItems(options) { _, which ->
-                selectedHourFilter = which 
-                btnTimeFilter.text = when(which) {
+                selectedHourFilter = which
+                btnTimeFilter.text = when (which) {
                     0 -> "Time: All ▾"
                     6 -> "Time: Today ▾"
                     else -> "Time: ${which}h ▾"
@@ -354,6 +398,18 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun sortFiles(files: List<StatusFile>): List<StatusFile> {
+        return files.sortedWith(Comparator { f1, f2 ->
+            when (sortCriteria) {
+                "time_desc" -> f2.lastModified.compareTo(f1.lastModified)
+                "time_asc" -> f1.lastModified.compareTo(f2.lastModified)
+                "name_asc" -> f1.name.compareTo(f2.name)
+                "name_desc" -> f2.name.compareTo(f1.name)
+                else -> 0
+            }
+        })
+    }
+
     private fun renderGrid() {
         gridLayout.removeAllViews()
 
@@ -369,9 +425,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        if (currentTab == "gallery") {
+            gridLayout.columnCount = 2
+            renderGalleryVideosGrid()
+            return
+        }
+
         gridLayout.columnCount = 2
         val currentTime = System.currentTimeMillis()
-        val filtered = allFiles.filter { fileObj ->
+        val filtered = sortFiles(allFiles.filter { fileObj ->
             val name = fileObj.name.lowercase()
             val matchesTab = when (currentTab) {
                 "images" -> name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png")
@@ -386,14 +448,6 @@ class MainActivity : AppCompatActivity() {
                 in 1..5 -> (currentTime - fileTime) <= (selectedHourFilter * 60 * 60 * 1000L)
                 6 -> (currentTime - fileTime) <= (24 * 60 * 60 * 1000L)
                 else -> true
-            }
-        }.sortedWith(Comparator { f1, f2 ->
-            when (sortCriteria) {
-                "time_desc" -> f2.lastModified.compareTo(f1.lastModified)
-                "time_asc" -> f1.lastModified.compareTo(f2.lastModified)
-                "name_asc" -> f1.name.compareTo(f2.name)
-                "name_desc" -> f2.name.compareTo(f1.name)
-                else -> 0
             }
         })
 
@@ -468,6 +522,83 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun renderGalleryVideosGrid() {
+        val currentTime = System.currentTimeMillis()
+        val filteredVideos = sortFiles(galleryVideos.filter { fileObj ->
+            val fileTime = fileObj.lastModified
+            when (selectedHourFilter) {
+                in 1..5 -> (currentTime - fileTime) <= (selectedHourFilter * 60 * 60 * 1000L)
+                6 -> (currentTime - fileTime) <= (24 * 60 * 60 * 1000L)
+                else -> true
+            }
+        })
+
+        if (filteredVideos.isEmpty()) {
+            val emptyTv = TextView(this).apply {
+                text = "\nNo gallery videos found."
+                textSize = 15f
+                gravity = Gravity.CENTER
+            }
+            gridLayout.addView(emptyTv)
+            return
+        }
+
+        val screenWidth = resources.displayMetrics.widthPixels
+        val cardWidth = (screenWidth / 2) - 24
+
+        for (i in filteredVideos.indices) {
+            val fileObj = filteredVideos[i]
+
+            val frameLayout = FrameLayout(this).apply {
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = cardWidth
+                    height = (cardWidth * 1.45).toInt()
+                    setMargins(8, 8, 8, 8)
+                }
+                setBackgroundColor(0xFFE0E0E0.toInt())
+            }
+
+            val previewView = ImageView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+            }
+
+            Glide.with(this).asBitmap().load(fileObj.uri).into(previewView)
+            previewView.setOnClickListener { openFullScreenGallery(filteredVideos, i) }
+
+            val extractIcon = TextView(this).apply {
+                text = " 🎵 "
+                textSize = 18f
+                setTextColor(0xFFFFFFFF.toInt())
+                setBackgroundColor(0x99000000.toInt())
+                setPadding(12, 6, 12, 6)
+                layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+                    gravity = Gravity.BOTTOM or Gravity.START
+                    setMargins(8, 8, 8, 8)
+                }
+                setOnClickListener { extractAudioFromVideo(fileObj) }
+            }
+
+            val shareIcon = TextView(this).apply {
+                text = " 📤 "
+                textSize = 18f
+                setTextColor(0xFFFFFFFF.toInt())
+                setBackgroundColor(0x66000000.toInt())
+                setPadding(12, 6, 12, 6)
+                layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+                    gravity = Gravity.BOTTOM or Gravity.END
+                    setMargins(8, 8, 8, 8)
+                }
+                setOnClickListener { shareFile(fileObj.uri) }
+            }
+
+            frameLayout.addView(previewView)
+            frameLayout.addView(extractIcon)
+            frameLayout.addView(shareIcon)
+            gridLayout.addView(frameLayout)
+        }
+    }
+
     private fun renderLinkDownloaderUI() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -525,7 +656,6 @@ class MainActivity : AppCompatActivity() {
                 if (url.isEmpty()) {
                     Toast.makeText(this@MainActivity, "Please paste a link first!", Toast.LENGTH_SHORT).show()
                 } else {
-                    // Automatically append YTMP3 style search or open URL directly for audio conversion
                     val audioTargetUrl = if (url.contains("youtube.com") || url.contains("youtu.be")) {
                         "https://ytmp3.cc/en13/?url=${Uri.encode(url)}"
                     } else {
@@ -537,8 +667,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        btnRow.addView(btnVideo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4,0,4,0) })
-        btnRow.addView(btnAudio, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4,0,4,0) })
+        btnRow.addView(btnVideo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4, 0, 4, 0) })
+        btnRow.addView(btnAudio, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4, 0, 4, 0) })
 
         container.addView(titleTv)
         container.addView(linkInput)
@@ -637,7 +767,7 @@ class MainActivity : AppCompatActivity() {
                     Glide.with(this).load(fileObj.uri).into(previewView)
                 }
 
-                previewView.setOnClickListener { 
+                previewView.setOnClickListener {
                     openFullScreenGallery(savedFiles, i)
                 }
                 card.addView(previewView)
@@ -719,6 +849,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun openFullScreenGallery(items: List<StatusFile>, initialIndex: Int) {
         var currentIndex = initialIndex
+        var scaleFactor = 1.0f
+        var isScaling = false
 
         val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -745,7 +877,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 14f
             setBackgroundColor(0x66FFFFFF.toInt())
             setTextColor(0xFFFFFFFF.toInt())
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4,0,4,0) }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4, 0, 4, 0) }
         }
 
         val btnExtractAudio = Button(this).apply {
@@ -753,7 +885,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 14f
             setBackgroundColor(0x66444444.toInt())
             setTextColor(0xFFFFFFFF.toInt())
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(4,0,4,0) }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(4, 0, 4, 0) }
         }
 
         val btnDownload = Button(this).apply {
@@ -761,7 +893,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 14f
             setBackgroundColor(0x66128C7E.toInt())
             setTextColor(0xFFFFFFFF.toInt())
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(4,0,4,0) }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(4, 0, 4, 0) }
         }
 
         val btnShare = Button(this).apply {
@@ -769,7 +901,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 14f
             setBackgroundColor(0x6625D366.toInt())
             setTextColor(0xFFFFFFFF.toInt())
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(4,0,4,0) }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(4, 0, 4, 0) }
         }
 
         val btnNext = Button(this).apply {
@@ -777,7 +909,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 14f
             setBackgroundColor(0x66FFFFFF.toInt())
             setTextColor(0xFFFFFFFF.toInt())
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4,0,4,0) }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4, 0, 4, 0) }
         }
 
         overlayBar.addView(btnPrev)
@@ -792,6 +924,8 @@ class MainActivity : AppCompatActivity() {
                 0,
                 1f
             )
+            clipChildren = true
+            clipToPadding = true
         }
 
         val imageView = ImageView(this).apply {
@@ -820,13 +954,29 @@ class MainActivity : AppCompatActivity() {
 
         dialog.setContentView(rootContainer)
 
+        fun applyZoom(targetView: View, newScale: Float) {
+            val maxScale = if (targetView == videoView) 3.0f else 4.0f
+            scaleFactor = newScale.coerceIn(1.0f, maxScale)
+            targetView.scaleX = scaleFactor
+            targetView.scaleY = scaleFactor
+        }
+
+        fun resetZoom() {
+            scaleFactor = 1.0f
+            imageView.scaleX = 1.0f
+            imageView.scaleY = 1.0f
+            videoView.scaleX = 1.0f
+            videoView.scaleY = 1.0f
+        }
+
         fun updateMediaView() {
             if (currentIndex < 0) currentIndex = 0
             if (currentIndex >= items.size) currentIndex = items.size - 1
+            resetZoom()
 
             val currentFile = items[currentIndex]
             val nameLower = currentFile.name.lowercase()
-            
+
             if (nameLower.endsWith(".mp4") || nameLower.endsWith(".mkv") || nameLower.endsWith(".avi")) {
                 imageView.visibility = View.GONE
                 videoView.visibility = View.VISIBLE
@@ -847,12 +997,29 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val scaleGestureDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                isScaling = true
+                return true
+            }
+
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val activeTarget: View = if (videoView.visibility == View.VISIBLE) videoView else imageView
+                applyZoom(activeTarget, scaleFactor * detector.scaleFactor)
+                return true
+            }
+
+            override fun onScaleEnd(detector: ScaleGestureDetector) {
+                isScaling = false
+            }
+        })
+
         val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             private val SWIPE_THRESHOLD = 80
             private val SWIPE_VELOCITY_THRESHOLD = 80
 
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                if (e1 == null) return false
+                if (e1 == null || isScaling || scaleFactor > 1.05f) return false
                 val diffX = e2.x - e1.x
                 if (abs(diffX) > SWIPE_THRESHOLD && abs(velocityX) > SWIPE_VELOCITY_THRESHOLD) {
                     if (diffX > 0) {
@@ -872,7 +1039,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (videoView.visibility == View.VISIBLE) {
+                if (videoView.visibility == View.VISIBLE && !isScaling) {
                     if (videoView.isPlaying) {
                         videoView.pause()
                         Toast.makeText(this@MainActivity, "Paused", Toast.LENGTH_SHORT).show()
@@ -887,12 +1054,14 @@ class MainActivity : AppCompatActivity() {
         })
 
         val touchListener = View.OnTouchListener { _, event ->
+            scaleGestureDetector.onTouchEvent(event)
             gestureDetector.onTouchEvent(event)
-            false
+            true
         }
 
         mediaContainer.setOnTouchListener(touchListener)
         videoView.setOnTouchListener(touchListener)
+        imageView.setOnTouchListener(touchListener)
 
         btnExtractAudio.setOnClickListener {
             extractAudioFromVideo(items[currentIndex])
@@ -932,7 +1101,7 @@ class MainActivity : AppCompatActivity() {
         try {
             val inputStream = contentResolver.openInputStream(fileObj.uri) ?: return
             val audioName = "Audio_${System.currentTimeMillis()}.mp3"
-            
+
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, audioName)
                 put(MediaStore.MediaColumns.MIME_TYPE, "audio/mpeg")
@@ -987,7 +1156,7 @@ class MainActivity : AppCompatActivity() {
 
             val collection = if (name.endsWith(".mp4")) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             val targetUri = contentResolver.insert(collection, values)
-            
+
             if (targetUri != null) {
                 val outputStream: OutputStream? = contentResolver.openOutputStream(targetUri)
                 if (outputStream != null) {
