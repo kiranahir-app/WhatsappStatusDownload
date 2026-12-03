@@ -1,13 +1,16 @@
 package com.example.statussaver
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.storage.StorageManager
@@ -31,6 +34,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.bumptech.glide.Glide
@@ -67,6 +71,16 @@ class MainActivity : AppCompatActivity() {
     private var sortCriteria = "time_desc"
     private var selectedHourFilter = 0
     private var savedUri: Uri? = null
+
+    private val galleryPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            loadGalleryVideos()
+        } else {
+            Toast.makeText(this, "Gallery permission denied; gallery videos cannot be listed.", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -159,8 +173,25 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(swipeRefreshLayout, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT))
 
         setContentView(rootLayout)
-        loadGalleryVideos()
+        ensureGalleryPermissionAndLoad()
         checkPersistedPermission()
+    }
+
+    private fun requiredGalleryVideoPermission(): String {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+    }
+
+    private fun ensureGalleryPermissionAndLoad() {
+        val perm = requiredGalleryVideoPermission()
+        if (ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED) {
+            loadGalleryVideos()
+        } else {
+            galleryPermissionLauncher.launch(perm)
+        }
     }
 
     private fun createTab(title: String, tabKey: String): TextView {
@@ -229,6 +260,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadGalleryVideos() {
+        val perm = requiredGalleryVideoPermission()
+        if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) {
+            galleryPermissionLauncher.launch(perm)
+            return
+        }
+
         CoroutineScope(Dispatchers.IO).launch {
             val videos = mutableListOf<StatusFile>()
             val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
