@@ -44,12 +44,8 @@ import kotlin.math.abs
 data class StatusFile(
     val uri: Uri,
     val name: String,
-    val lastModified: Long
-)
-
-data class DownloadTask(
-    val title: String,
-    var status: String
+    val lastModified: Long,
+    val folderName: String = "Gallery"
 )
 
 class MainActivity : AppCompatActivity() {
@@ -66,7 +62,7 @@ class MainActivity : AppCompatActivity() {
 
     private var allFiles: List<StatusFile> = listOf()
     private var galleryVideos: List<StatusFile> = listOf()
-    private var downloadTasks: MutableList<DownloadTask> = mutableListOf()
+    private var selectedGalleryFolder: String? = null
     private var currentTab = "images"
     private var sortCriteria = "time_desc"
     private var selectedHourFilter = 0
@@ -239,7 +235,9 @@ class MainActivity : AppCompatActivity() {
             val projection = arrayOf(
                 MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.DISPLAY_NAME,
-                MediaStore.MediaColumns.DATE_ADDED
+                MediaStore.MediaColumns.DATE_ADDED,
+                MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+                MediaStore.MediaColumns.RELATIVE_PATH
             )
             val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
 
@@ -247,12 +245,22 @@ class MainActivity : AppCompatActivity() {
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                 val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+                val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                val relPathCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: "video.mp4"
                     val dateAddedSec = cursor.getLong(dateCol)
+                    val bucketName = if (bucketCol >= 0) cursor.getString(bucketCol) else null
+                    val relPath = if (relPathCol >= 0) cursor.getString(relPathCol) else null
+                    val folderLabel = when {
+                        !bucketName.isNullOrBlank() -> bucketName
+                        !relPath.isNullOrBlank() -> relPath.trim('/').substringAfterLast('/', relPath.trim('/'))
+                        else -> "Gallery Videos"
+                    }
                     val contentUri = Uri.withAppendedPath(collection, id.toString())
-                    videos.add(StatusFile(contentUri, name, dateAddedSec * 1000L))
+                    videos.add(StatusFile(contentUri, name, dateAddedSec * 1000L, folderLabel))
                 }
             }
 
@@ -288,7 +296,7 @@ class MainActivity : AppCompatActivity() {
                 for (file in docFile.listFiles()) {
                     val name = file.name ?: ""
                     if (name != ".nomedia") {
-                        cachedList.add(StatusFile(file.uri, name, file.lastModified()))
+                        cachedList.add(StatusFile(file.uri, name, file.lastModified(), "WhatsApp Status"))
                     }
                 }
                 allFiles = cachedList
@@ -336,6 +344,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchTab(tab: String) {
         currentTab = tab
+        if (tab != "gallery") {
+            selectedGalleryFolder = null
+        }
         tabImages.setTextColor(if (tab == "images") 0xFFFFFFFF.toInt() else 0xAAFFFFFF.toInt())
         tabVideos.setTextColor(if (tab == "videos") 0xFFFFFFFF.toInt() else 0xAAFFFFFF.toInt())
         tabGallery.setTextColor(if (tab == "gallery") 0xFFFFFFFF.toInt() else 0xAAFFFFFF.toInt())
@@ -426,8 +437,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (currentTab == "gallery") {
-            gridLayout.columnCount = 2
-            renderGalleryVideosGrid()
+            renderGallerySection()
             return
         }
 
@@ -522,80 +532,169 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderGalleryVideosGrid() {
+    private fun renderGallerySection() {
         val currentTime = System.currentTimeMillis()
-        val filteredVideos = sortFiles(galleryVideos.filter { fileObj ->
+        val timeFilteredVideos = galleryVideos.filter { fileObj ->
             val fileTime = fileObj.lastModified
             when (selectedHourFilter) {
                 in 1..5 -> (currentTime - fileTime) <= (selectedHourFilter * 60 * 60 * 1000L)
                 6 -> (currentTime - fileTime) <= (24 * 60 * 60 * 1000L)
                 else -> true
             }
-        })
-
-        if (filteredVideos.isEmpty()) {
-            val emptyTv = TextView(this).apply {
-                text = "\nNo gallery videos found."
-                textSize = 15f
-                gravity = Gravity.CENTER
-            }
-            gridLayout.addView(emptyTv)
-            return
         }
 
-        val screenWidth = resources.displayMetrics.widthPixels
-        val cardWidth = (screenWidth / 2) - 24
+        val activeFolder = selectedGalleryFolder
+        if (activeFolder == null) {
+            gridLayout.columnCount = 2
+            val grouped = timeFilteredVideos.groupBy { it.folderName }
+            val folderNames = grouped.keys.sortedBy { it.lowercase() }
 
-        for (i in filteredVideos.indices) {
-            val fileObj = filteredVideos[i]
+            if (folderNames.isEmpty()) {
+                val emptyTv = TextView(this).apply {
+                    text = "\nNo video folders found in gallery."
+                    textSize = 15f
+                    gravity = Gravity.CENTER
+                }
+                gridLayout.addView(emptyTv)
+                return
+            }
 
-            val frameLayout = FrameLayout(this).apply {
+            val screenWidth = resources.displayMetrics.widthPixels
+            val cardWidth = (screenWidth / 2) - 24
+
+            for (folderName in folderNames) {
+                val folderItems = grouped[folderName].orEmpty()
+                val thumbUri = folderItems.firstOrNull()?.uri
+
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setBackgroundColor(0xFFFFFFFF.toInt())
+                    setPadding(8, 8, 8, 8)
+                    layoutParams = GridLayout.LayoutParams().apply {
+                        width = cardWidth
+                        height = (cardWidth * 1.15).toInt()
+                        setMargins(8, 8, 8, 8)
+                    }
+                    setOnClickListener {
+                        selectedGalleryFolder = folderName
+                        renderGrid()
+                    }
+                }
+
+                val thumbView = ImageView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setBackgroundColor(0xFFE0E0E0.toInt())
+                }
+                if (thumbUri != null) {
+                    Glide.with(this).asBitmap().load(thumbUri).into(thumbView)
+                }
+
+                val labelView = TextView(this).apply {
+                    text = "📁 $folderName (${folderItems.size})"
+                    textSize = 12f
+                    setTextColor(0xFF222222.toInt())
+                    setPadding(4, 8, 4, 2)
+                }
+
+                card.addView(thumbView)
+                card.addView(labelView)
+                gridLayout.addView(card)
+            }
+        } else {
+            gridLayout.columnCount = 1
+            val backBtn = Button(this).apply {
+                text = "◀ Back to Folders ($activeFolder)"
+                textSize = 12f
+                setBackgroundColor(0xFF128C7E.toInt())
+                setTextColor(0xFFFFFFFF.toInt())
                 layoutParams = GridLayout.LayoutParams().apply {
-                    width = cardWidth
-                    height = (cardWidth * 1.45).toInt()
-                    setMargins(8, 8, 8, 8)
+                    width = resources.displayMetrics.widthPixels - 48
+                    setMargins(8, 4, 8, 12)
                 }
-                setBackgroundColor(0xFFE0E0E0.toInt())
-            }
-
-            val previewView = ImageView(this).apply {
-                layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-                scaleType = ImageView.ScaleType.CENTER_CROP
-            }
-
-            Glide.with(this).asBitmap().load(fileObj.uri).into(previewView)
-            previewView.setOnClickListener { openFullScreenGallery(filteredVideos, i) }
-
-            val extractIcon = TextView(this).apply {
-                text = " 🎵 "
-                textSize = 18f
-                setTextColor(0xFFFFFFFF.toInt())
-                setBackgroundColor(0x99000000.toInt())
-                setPadding(12, 6, 12, 6)
-                layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
-                    gravity = Gravity.BOTTOM or Gravity.START
-                    setMargins(8, 8, 8, 8)
+                setOnClickListener {
+                    selectedGalleryFolder = null
+                    renderGrid()
                 }
-                setOnClickListener { extractAudioFromVideo(fileObj) }
             }
+            gridLayout.addView(backBtn)
 
-            val shareIcon = TextView(this).apply {
-                text = " 📤 "
-                textSize = 18f
-                setTextColor(0xFFFFFFFF.toInt())
-                setBackgroundColor(0x66000000.toInt())
-                setPadding(12, 6, 12, 6)
-                layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
-                    gravity = Gravity.BOTTOM or Gravity.END
-                    setMargins(8, 8, 8, 8)
+            val folderGrid = GridLayout(this).apply {
+                columnCount = 2
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = GridLayout.LayoutParams.MATCH_PARENT
+                    height = GridLayout.LayoutParams.WRAP_CONTENT
                 }
-                setOnClickListener { shareFile(fileObj.uri) }
             }
 
-            frameLayout.addView(previewView)
-            frameLayout.addView(extractIcon)
-            frameLayout.addView(shareIcon)
-            gridLayout.addView(frameLayout)
+            val folderVideos = sortFiles(timeFilteredVideos.filter { it.folderName == activeFolder })
+            if (folderVideos.isEmpty()) {
+                val emptyTv = TextView(this).apply {
+                    text = "\nNo videos in $activeFolder."
+                    textSize = 14f
+                    gravity = Gravity.CENTER
+                }
+                folderGrid.addView(emptyTv)
+                gridLayout.addView(folderGrid)
+                return
+            }
+
+            val screenWidth = resources.displayMetrics.widthPixels
+            val cardWidth = (screenWidth / 2) - 24
+
+            for (i in folderVideos.indices) {
+                val fileObj = folderVideos[i]
+
+                val frameLayout = FrameLayout(this).apply {
+                    layoutParams = GridLayout.LayoutParams().apply {
+                        width = cardWidth
+                        height = (cardWidth * 1.45).toInt()
+                        setMargins(8, 8, 8, 8)
+                    }
+                    setBackgroundColor(0xFFE0E0E0.toInt())
+                }
+
+                val previewView = ImageView(this).apply {
+                    layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                }
+
+                Glide.with(this).asBitmap().load(fileObj.uri).into(previewView)
+                previewView.setOnClickListener { openFullScreenGallery(folderVideos, i) }
+
+                val extractIcon = TextView(this).apply {
+                    text = " 🎵 "
+                    textSize = 18f
+                    setTextColor(0xFFFFFFFF.toInt())
+                    setBackgroundColor(0x99000000.toInt())
+                    setPadding(12, 6, 12, 6)
+                    layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+                        gravity = Gravity.BOTTOM or Gravity.START
+                        setMargins(8, 8, 8, 8)
+                    }
+                    setOnClickListener { extractAudioFromVideo(fileObj) }
+                }
+
+                val shareIcon = TextView(this).apply {
+                    text = " 📤 "
+                    textSize = 18f
+                    setTextColor(0xFFFFFFFF.toInt())
+                    setBackgroundColor(0x66000000.toInt())
+                    setPadding(12, 6, 12, 6)
+                    layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+                        gravity = Gravity.BOTTOM or Gravity.END
+                        setMargins(8, 8, 8, 8)
+                    }
+                    setOnClickListener { shareFile(fileObj.uri) }
+                }
+
+                frameLayout.addView(previewView)
+                frameLayout.addView(extractIcon)
+                frameLayout.addView(shareIcon)
+                folderGrid.addView(frameLayout)
+            }
+
+            gridLayout.addView(folderGrid)
         }
     }
 
@@ -851,6 +950,9 @@ class MainActivity : AppCompatActivity() {
         var currentIndex = initialIndex
         var scaleFactor = 1.0f
         var isScaling = false
+        var lastTouchX = 0f
+        var lastTouchY = 0f
+        var isDraggingPan = false
 
         val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -954,19 +1056,37 @@ class MainActivity : AppCompatActivity() {
 
         dialog.setContentView(rootContainer)
 
+        fun clampPan(targetView: View) {
+            if (scaleFactor <= 1.0f) {
+                targetView.translationX = 0f
+                targetView.translationY = 0f
+                return
+            }
+            val maxTx = ((targetView.width * (scaleFactor - 1.0f)) / 2f).coerceAtLeast(0f)
+            val maxTy = ((targetView.height * (scaleFactor - 1.0f)) / 2f).coerceAtLeast(0f)
+            targetView.translationX = targetView.translationX.coerceIn(-maxTx, maxTx)
+            targetView.translationY = targetView.translationY.coerceIn(-maxTy, maxTy)
+        }
+
         fun applyZoom(targetView: View, newScale: Float) {
             val maxScale = if (targetView == videoView) 3.0f else 4.0f
             scaleFactor = newScale.coerceIn(1.0f, maxScale)
             targetView.scaleX = scaleFactor
             targetView.scaleY = scaleFactor
+            clampPan(targetView)
         }
 
         fun resetZoom() {
             scaleFactor = 1.0f
+            isDraggingPan = false
             imageView.scaleX = 1.0f
             imageView.scaleY = 1.0f
+            imageView.translationX = 0f
+            imageView.translationY = 0f
             videoView.scaleX = 1.0f
             videoView.scaleY = 1.0f
+            videoView.translationX = 0f
+            videoView.translationY = 0f
         }
 
         fun updateMediaView() {
@@ -1000,6 +1120,7 @@ class MainActivity : AppCompatActivity() {
         val scaleGestureDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
                 isScaling = true
+                isDraggingPan = false
                 return true
             }
 
@@ -1019,7 +1140,7 @@ class MainActivity : AppCompatActivity() {
             private val SWIPE_VELOCITY_THRESHOLD = 80
 
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                if (e1 == null || isScaling || scaleFactor > 1.05f) return false
+                if (e1 == null || isScaling || scaleFactor > 1.05f || isDraggingPan) return false
                 val diffX = e2.x - e1.x
                 if (abs(diffX) > SWIPE_THRESHOLD && abs(velocityX) > SWIPE_VELOCITY_THRESHOLD) {
                     if (diffX > 0) {
@@ -1056,6 +1177,34 @@ class MainActivity : AppCompatActivity() {
         val touchListener = View.OnTouchListener { _, event ->
             scaleGestureDetector.onTouchEvent(event)
             gestureDetector.onTouchEvent(event)
+
+            val activeTarget: View = if (videoView.visibility == View.VISIBLE) videoView else imageView
+            if (event.pointerCount == 1 && !scaleGestureDetector.isInProgress && scaleFactor > 1.02f) {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        lastTouchX = event.x
+                        lastTouchY = event.y
+                        isDraggingPan = false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = event.x - lastTouchX
+                        val dy = event.y - lastTouchY
+                        if (abs(dx) > 6f || abs(dy) > 6f) {
+                            isDraggingPan = true
+                        }
+                        if (isDraggingPan) {
+                            activeTarget.translationX += dx
+                            activeTarget.translationY += dy
+                            clampPan(activeTarget)
+                            lastTouchX = event.x
+                            lastTouchY = event.y
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        isDraggingPan = false
+                    }
+                }
+            }
             true
         }
 
