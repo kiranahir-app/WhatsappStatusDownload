@@ -52,7 +52,8 @@ data class StatusFile(
     val uri: Uri,
     val name: String,
     val lastModified: Long,
-    val folderName: String = "Gallery"
+    val folderName: String = "Gallery",
+    val durationMs: Long = 0L
 )
 
 class MainActivity : AppCompatActivity() {
@@ -325,7 +326,8 @@ class MainActivity : AppCompatActivity() {
             val projection = arrayOf(
                 MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.DISPLAY_NAME,
-                MediaStore.MediaColumns.DATE_ADDED
+                MediaStore.MediaColumns.DATE_ADDED,
+                MediaStore.Audio.AudioColumns.DURATION
             )
             val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
 
@@ -333,14 +335,16 @@ class MainActivity : AppCompatActivity() {
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                 val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+                val durationCol = cursor.getColumnIndex(MediaStore.Audio.AudioColumns.DURATION)
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: "audio.mp3"
                     val dateAddedSec = cursor.getLong(dateCol)
+                    val durationVal = if (durationCol >= 0) cursor.getLong(durationCol).coerceAtLeast(0L) else 0L
                     val lower = name.lowercase()
                     if (lower.endsWith(".mp3") || lower.endsWith(".m4a")) {
                         val contentUri = Uri.withAppendedPath(collection, id.toString())
-                        audioList.add(StatusFile(contentUri, name, dateAddedSec * 1000L, "Music"))
+                        audioList.add(StatusFile(contentUri, name, dateAddedSec * 1000L, "Music", durationVal))
                     }
                 }
             }
@@ -674,13 +678,19 @@ class MainActivity : AppCompatActivity() {
                 setPadding(8, 8, 8, 8)
                 layoutParams = GridLayout.LayoutParams().apply {
                     width = cardWidth
-                    height = (cardWidth * 1.2).toInt()
+                    height = (cardWidth * 1.25).toInt()
                     setMargins(8, 8, 8, 8)
                 }
             }
 
+            val durationText = if (fileObj.durationMs > 0L) {
+                " (${formatDurationMs(fileObj.durationMs.toInt())})"
+            } else {
+                ""
+            }
+
             val audioTv = TextView(this).apply {
-                text = "🎵\n${fileObj.name}"
+                text = "🎵\n${fileObj.name}$durationText"
                 textSize = 12f
                 gravity = Gravity.CENTER
                 setPadding(8, 12, 8, 12)
