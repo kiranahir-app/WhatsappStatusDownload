@@ -13,6 +13,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.storage.StorageManager
 import android.provider.MediaStore
 import android.view.GestureDetector
@@ -28,6 +30,7 @@ import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -42,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
+import java.util.Locale
 import kotlin.math.abs
 
 data class StatusFile(
@@ -304,6 +308,9 @@ class MainActivity : AppCompatActivity() {
 
             galleryVideos = videos
             withContext(Dispatchers.Main) {
+                if (selectedGalleryFolder != null && galleryVideos.none { it.folderName == selectedGalleryFolder }) {
+                    selectedGalleryFolder = null
+                }
                 if (currentTab == "gallery") {
                     renderGrid()
                 }
@@ -667,7 +674,7 @@ class MainActivity : AppCompatActivity() {
                 setPadding(8, 8, 8, 8)
                 layoutParams = GridLayout.LayoutParams().apply {
                     width = cardWidth
-                    height = (cardWidth * 1.05).toInt()
+                    height = (cardWidth * 1.2).toInt()
                     setMargins(8, 8, 8, 8)
                 }
             }
@@ -676,7 +683,7 @@ class MainActivity : AppCompatActivity() {
                 text = "🎵\n${fileObj.name}"
                 textSize = 12f
                 gravity = Gravity.CENTER
-                setPadding(8, 16, 8, 16)
+                setPadding(8, 12, 8, 12)
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
                 setBackgroundColor(0xFFE8F5E9.toInt())
                 setTextColor(0xFF2E7D32.toInt())
@@ -691,21 +698,38 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { playExtractedAudio(fileObj.uri, fileObj.name) }
             }
 
-            val deleteBtn = Button(this).apply {
-                text = "🗑 Delete"
-                textSize = 11f
-                setBackgroundColor(0xFFD32F2F.toInt())
-                setTextColor(0xFFFFFFFF.toInt())
+            val actionsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 6 }
+                ).apply { topMargin = 4 }
+            }
+
+            val shareBtn = Button(this).apply {
+                text = "📤 Share"
+                textSize = 10.5f
+                setBackgroundColor(0xFF128C7E.toInt())
+                setTextColor(0xFFFFFFFF.toInt())
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 2 }
+                setOnClickListener { shareAudioFile(fileObj.uri) }
+            }
+
+            val deleteBtn = Button(this).apply {
+                text = "🗑 Del"
+                textSize = 10.5f
+                setBackgroundColor(0xFFD32F2F.toInt())
+                setTextColor(0xFFFFFFFF.toInt())
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = 2 }
                 setOnClickListener { confirmAndDeleteAudio(fileObj) }
             }
 
+            actionsRow.addView(shareBtn)
+            actionsRow.addView(deleteBtn)
+
             card.addView(audioTv)
             card.addView(playBtn)
-            card.addView(deleteBtn)
+            card.addView(actionsRow)
             gridLayout.addView(card)
         }
     }
@@ -976,6 +1000,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun formatDurationMs(ms: Int): String {
+        val totalSeconds = (ms.coerceAtLeast(0)) / 1000
+        val minutes = totalSeconds / 60
+        val seconds = totalSeconds % 60
+        return String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+
+    private fun shareAudioFile(uri: Uri) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "audio/*"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, "Share Audio via"))
+    }
+
     private fun playExtractedAudio(uri: Uri, title: String) {
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -985,6 +1025,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(32, 32, 32, 32)
             gravity = Gravity.CENTER
             setBackgroundColor(0xFFFFFFFF.toInt())
+            minimumWidth = (resources.displayMetrics.widthPixels * 0.82).toInt()
         }
 
         val titleView = TextView(this).apply {
@@ -992,8 +1033,41 @@ class MainActivity : AppCompatActivity() {
             textSize = 14f
             gravity = Gravity.CENTER
             setTextColor(0xFF128C7E.toInt())
-            setPadding(0, 0, 0, 24)
+            setPadding(0, 0, 0, 16)
         }
+
+        val seekBar = SeekBar(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val timeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 4; bottomMargin = 16 }
+        }
+
+        val elapsedTv = TextView(this).apply {
+            text = "00:00"
+            textSize = 12f
+            setTextColor(0xFF555555.toInt())
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val totalTv = TextView(this).apply {
+            text = "00:00"
+            textSize = 12f
+            setTextColor(0xFF555555.toInt())
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        timeRow.addView(elapsedTv)
+        timeRow.addView(totalTv)
 
         val btnPlayPause = Button(this).apply {
             text = "⏸ Pause"
@@ -1003,13 +1077,65 @@ class MainActivity : AppCompatActivity() {
         }
 
         layout.addView(titleView)
+        layout.addView(seekBar)
+        layout.addView(timeRow)
         layout.addView(btnPlayPause)
         dialog.setContentView(layout)
 
+        val handler = Handler(Looper.getMainLooper())
         var mediaPlayer: MediaPlayer? = null
+        var isUserSeeking = false
+
+        val updateProgressRunnable = object : Runnable {
+            override fun run() {
+                val mp = mediaPlayer
+                if (mp != null) {
+                    try {
+                        if (!isUserSeeking && mp.isPlaying) {
+                            val pos = mp.currentPosition
+                            seekBar.progress = pos
+                            elapsedTv.text = formatDurationMs(pos)
+                        }
+                    } catch (_: IllegalStateException) {
+                    }
+                    handler.postDelayed(this, 250L)
+                }
+            }
+        }
+
         try {
             mediaPlayer = MediaPlayer.create(this, uri)
-            mediaPlayer?.start()
+            if (mediaPlayer != null) {
+                val duration = mediaPlayer.duration.coerceAtLeast(0)
+                seekBar.max = duration
+                totalTv.text = formatDurationMs(duration)
+                mediaPlayer.start()
+                handler.post(updateProgressRunnable)
+            } else {
+                Toast.makeText(this, "Could not play audio", Toast.LENGTH_SHORT).show()
+            }
+
+            seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        elapsedTv.text = formatDurationMs(progress)
+                    }
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    isUserSeeking = true
+                }
+
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    val targetPos = sb?.progress ?: 0
+                    try {
+                        mediaPlayer?.seekTo(targetPos)
+                    } catch (_: IllegalStateException) {
+                    }
+                    isUserSeeking = false
+                }
+            })
+
             btnPlayPause.setOnClickListener {
                 if (mediaPlayer?.isPlaying == true) {
                     mediaPlayer?.pause()
@@ -1017,18 +1143,26 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     mediaPlayer?.start()
                     btnPlayPause.text = "⏸ Pause"
+                    handler.post(updateProgressRunnable)
                 }
             }
             mediaPlayer?.setOnCompletionListener {
                 btnPlayPause.text = "▶ Play"
+                seekBar.progress = 0
+                elapsedTv.text = "00:00"
             }
         } catch (e: Exception) {
             Toast.makeText(this, "Could not play audio", Toast.LENGTH_SHORT).show()
         }
 
         dialog.setOnDismissListener {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
+            handler.removeCallbacks(updateProgressRunnable)
+            try {
+                mediaPlayer?.stop()
+                mediaPlayer?.release()
+            } catch (_: Exception) {
+            }
+            mediaPlayer = null
         }
 
         dialog.show()
@@ -1242,6 +1376,15 @@ class MainActivity : AppCompatActivity() {
                             updateMediaView()
                         }
                     }
+                    return true
+                }
+                return false
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (!isScaling) {
+                    resetZoom()
+                    Toast.makeText(this@MainActivity, "Zoom reset", Toast.LENGTH_SHORT).show()
                     return true
                 }
                 return false
